@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { DBConnection } from '../../types';
 import { Database, Plus, Trash2, Check, X, Loader2 } from 'lucide-react';
@@ -8,8 +8,21 @@ interface Props {
   selectedConnection: DBConnection | null;
 }
 
+const CONNECTIONS_STORAGE_KEY = 'baseular:connections';
+
+function loadConnections(): DBConnection[] {
+  try {
+    const raw = localStorage.getItem(CONNECTIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 export function ConnectionManager({ onConnectionSelect, selectedConnection }: Props) {
-  const [connections, setConnections] = useState<DBConnection[]>([]);
+  const [connections, setConnections] = useState<DBConnection[]>(loadConnections);
   const [showAdd, setShowAdd] = useState(false);
   const [testing, setTesting] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{ id: string; success: boolean; msg: string } | null>(null);
@@ -22,23 +35,37 @@ export function ConnectionManager({ onConnectionSelect, selectedConnection }: Pr
     localModelOnly: false,
   });
 
+  useEffect(() => {
+    localStorage.setItem(CONNECTIONS_STORAGE_KEY, JSON.stringify(connections));
+  }, [connections]);
+
+  useEffect(() => {
+    if (!selectedConnection && connections.length > 0) {
+      onConnectionSelect(connections[0]);
+    }
+  }, [connections, selectedConnection, onConnectionSelect]);
+
   const addConnection = useCallback(() => {
-    if (!form.name || !form.database) return;
+    const connectionString = form.connection_string?.trim();
+    const database = form.database?.trim();
+    if (!form.name || (!database && !connectionString)) return;
+
     const conn: DBConnection = {
       id: crypto.randomUUID(),
       name: form.name,
       type: form.type as DBConnection['type'],
       host: form.host || 'localhost',
       port: form.port || 5432,
-      database: form.database,
+      database,
       username: form.username,
       password: form.password,
       ssl: form.ssl,
+      connection_string: connectionString || undefined,
       localModelOnly: form.localModelOnly || false,
     };
     setConnections((prev) => [...prev, conn]);
     setShowAdd(false);
-    setForm({ type: 'sqlite', host: 'localhost', port: 5432, database: '', localModelOnly: false });
+    setForm({ type: 'sqlite', host: 'localhost', port: 5432, database: '', connection_string: '', localModelOnly: false });
   }, [form]);
 
   const removeConnection = useCallback((id: string) => {
@@ -103,6 +130,13 @@ export function ConnectionManager({ onConnectionSelect, selectedConnection }: Pr
           />
           {form.type !== 'sqlite' && (
             <>
+              <textarea
+                placeholder={form.type === 'postgresql' ? 'Connection string (postgres://...)' : 'Connection string (mysql://...)'}
+                value={form.connection_string || ''}
+                onChange={(e) => setForm((f) => ({ ...f, connection_string: e.target.value }))}
+                rows={2}
+                className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200 placeholder-slate-600 resize-none"
+              />
               <input
                 placeholder="Host"
                 value={form.host || ''}
@@ -142,7 +176,7 @@ export function ConnectionManager({ onConnectionSelect, selectedConnection }: Pr
           </label>
           <button
             onClick={addConnection}
-            disabled={!form.name || !form.database}
+            disabled={!form.name || (!form.database && !form.connection_string)}
             className="w-full bg-blue-600 hover:bg-blue-500 disabled:bg-slate-700 text-white py-1 rounded text-xs font-medium transition-colors"
           >
             Add Connection

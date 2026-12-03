@@ -27,9 +27,11 @@ export interface QueryResult {
   id: string;
   queryId: string;
   columns: string[];
-  rows: any[];
+  rows: any[][];
   rowCount: number;
   executionTime: number;
+  limited?: boolean;
+  maxRows?: number;
   cached: boolean;
   timestamp: Date;
 }

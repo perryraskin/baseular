@@ -3,6 +3,7 @@ import Editor from '@monaco-editor/react';
 import { invoke } from '@tauri-apps/api/core';
 import { VaultFile, DBConnection, QueryResult } from '../../types';
 import { Play, Loader2 } from 'lucide-react';
+import { QueryResultsGrid } from './QueryResultsGrid';
 
 interface Props {
   file: VaultFile | null;
@@ -62,6 +63,8 @@ export function SQLEditor({ file, connection: propConnection }: Props) {
         rows: result.rows || [],
         rowCount: result.row_count || 0,
         executionTime: result.execution_time_ms || 0,
+        limited: result.limited || false,
+        maxRows: result.max_rows,
         cached: false,
         timestamp: new Date(),
       });
@@ -93,9 +96,14 @@ export function SQLEditor({ file, connection: propConnection }: Props) {
           <span className="text-xs text-amber-500">No connection</span>
         )}
 
-        {results && (
+        {results && !results.limited && (
           <span className="text-xs text-slate-500 ml-auto">
             {results.rowCount} rows • {results.executionTime}ms
+          </span>
+        )}
+        {results?.limited && (
+          <span className="text-xs text-amber-400 ml-auto">
+            Showing first {results.rows.length} rows • {results.executionTime}ms
           </span>
         )}
       </div>
@@ -127,32 +135,7 @@ export function SQLEditor({ file, connection: propConnection }: Props) {
         </div>
       )}
 
-      {results && results.columns.length > 0 && (
-        <div className="border-t border-slate-800 flex-1 min-h-0 overflow-auto">
-          <table className="w-full text-xs">
-            <thead className="bg-slate-900 sticky top-0">
-              <tr>
-                {results.columns.map((col) => (
-                  <th key={col} className="text-left px-3 py-2 text-slate-400 font-medium border-b border-slate-800">
-                    {col}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {results.rows.map((row, i) => (
-                <tr key={i} className="hover:bg-slate-800/50">
-                  {row.map((cell: any, j: number) => (
-                    <td key={j} className="px-3 py-1.5 text-slate-300 border-b border-slate-800/50 whitespace-nowrap">
-                      {String(cell)}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      {results && results.columns.length > 0 && <QueryResultsGrid results={results} />}
     </div>
   );
 }

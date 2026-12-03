@@ -1,10 +1,12 @@
+use mysql_async::prelude::Queryable;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
 use walkdir::WalkDir;
-use mysql_async::prelude::Queryable;
+
+const MAX_QUERY_ROWS: usize = 1_000;
 
 // ─── Types ──────────────────────────────────────────────────────────
 
@@ -40,6 +42,8 @@ pub struct QueryResult {
     pub rows: Vec<Vec<serde_json::Value>>,
     pub row_count: usize,
     pub execution_time_ms: u64,
+    pub limited: bool,
+    pub max_rows: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -155,7 +159,9 @@ fn create_directory(path: String) -> Result<(), String> {
 
 fn build_conn_string(config: &DBConnection) -> String {
     if let Some(cs) = &config.connection_string {
-        return cs.clone();
+        if !cs.trim().is_empty() {
+            return cs.clone();
+        }
     }
     match config.db_type.as_str() {
         "postgresql" => format!(
@@ -256,7 +262,7 @@ async fn execute_query(sql: String, config: DBConnection) -> Result<QueryResult,
                 Vec::new()
             };
             let mut result_rows = Vec::new();
-            for row in &rows {
+            for row in rows.iter().take(MAX_QUERY_ROWS) {
                 let mut vals = Vec::new();
                 for (i, _) in columns.iter().enumerate() {
                     let val: String = row
@@ -271,26 +277,34 @@ async fn execute_query(sql: String, config: DBConnection) -> Result<QueryResult,
                 }
                 result_rows.push(vals);
             }
-            let row_count = result_rows.len();
+            let row_count = rows.len();
             Ok(QueryResult {
                 columns,
                 rows: result_rows,
                 row_count,
                 execution_time_ms: start.elapsed().as_millis() as u64,
+                limited: row_count > MAX_QUERY_ROWS,
+                max_rows: MAX_QUERY_ROWS,
             })
         }
         "mysql" => {
             let opts = mysql_async::Opts::from_url(&conn_str).map_err(|e| e.to_string())?;
             let pool = mysql_async::Pool::new(opts);
             let mut conn = pool.get_conn().await.map_err(|e| e.to_string())?;
-            let result: Vec<mysql_async::Row> = conn.query(&sql).await.map_err(|e| e.to_string())?;
+            let result: Vec<mysql_async::Row> =
+                conn.query(&sql).await.map_err(|e| e.to_string())?;
             let columns = if let Some(first) = result.first() {
-                first.columns().iter().map(|c| c.name_str().to_string()).collect()
+                first
+                    .columns()
+                    .iter()
+                    .map(|c| c.name_str().to_string())
+                    .collect()
             } else {
                 Vec::new()
             };
             let mut rows = Vec::new();
-            for row in result {
+            let row_count = result.len();
+            for row in result.into_iter().take(MAX_QUERY_ROWS) {
                 let mut vals = Vec::new();
                 for i in 0..columns.len() {
                     let val: String = row.get(i).unwrap_or_default();
@@ -300,25 +314,27 @@ async fn execute_query(sql: String, config: DBConnection) -> Result<QueryResult,
             }
             drop(conn);
             pool.disconnect().await.map_err(|e| e.to_string())?;
-            let row_count = rows.len();
             Ok(QueryResult {
                 columns,
                 rows,
                 row_count,
                 execution_time_ms: start.elapsed().as_millis() as u64,
+                limited: row_count > MAX_QUERY_ROWS,
+                max_rows: MAX_QUERY_ROWS,
             })
         }
         "sqlite" => {
             let conn = rusqlite::Connection::open(&conn_str).map_err(|e| e.to_string())?;
             let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-            let columns: Vec<String> = stmt
-                .column_names()
-                .iter()
-                .map(|&s| s.to_string())
-                .collect();
+            let columns: Vec<String> = stmt.column_names().iter().map(|&s| s.to_string()).collect();
             let mut rows = Vec::new();
             let mut rows_iter = stmt.query([]).map_err(|e| e.to_string())?;
+            let mut limited = false;
             while let Some(row) = rows_iter.next().map_err(|e| e.to_string())? {
+                if rows.len() >= MAX_QUERY_ROWS {
+                    limited = true;
+                    break;
+                }
                 let mut vals = Vec::new();
                 for i in 0..columns.len() {
                     let val: String = row
@@ -338,6 +354,8 @@ async fn execute_query(sql: String, config: DBConnection) -> Result<QueryResult,
                 rows,
                 row_count,
                 execution_time_ms: start.elapsed().as_millis() as u64,
+                limited,
+                max_rows: MAX_QUERY_ROWS,
             })
         }
         _ => Err(format!("Unsupported database type: {}", db_type)),
@@ -447,7 +465,10 @@ async fn get_schema(config: DBConnection) -> Result<SchemaResult, String> {
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(|e| e.to_string())?;
                 drop(stmt);
-                tables.push(TableInfo { name, columns: cols });
+                tables.push(TableInfo {
+                    name,
+                    columns: cols,
+                });
             }
             Ok(SchemaResult { tables })
         }
